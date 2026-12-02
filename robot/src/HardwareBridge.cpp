@@ -1,3 +1,5 @@
+#include <chrono>
+#include <cstdio>
 /*!
  * @file HardwareBridge.cpp
  * @brief Interface between robot code and robot hardware
@@ -14,6 +16,8 @@
 #include "Configuration.h"
 
 #include "HardwareBridge.h"
+#include "PortFactory.h"
+#include "ISDevice.h"
 //#include "rt/rt_rc_interface.h"
 #include "rt/rt_sbus.h"
 #include "rt/rt_spi.h"
@@ -379,23 +383,108 @@ void MiniCheetahHardwareBridge::logMicrostrain() {
   _microstrainLcm.publish("microstrain", &_microstrainData);
 }*/
 
+
+namespace {
+
+VectorNavData* gHardwareImxData = nullptr;
+
+FILE* gHardwareImxLog = nullptr;
+unsigned long gHardwareImuCount = 0;
+unsigned long gHardwareInsCount = 0;
+
+std::chrono::steady_clock::time_point gHardwareImxStart;
+
+
+int hardwareImxDataHandler(
+    void* ctx,
+    p_data_t* data,
+    port_handle_t port
+) {
+    if (!data || !data->ptr) {
+        return 0;
+    }
+
+    if (ctx) {
+        static_cast<ISDevice*>(ctx)->onIsbDataHandler(data, port);
+    }
+
+    if (!gHardwareImxData) {
+        return 0;
+    }
+
+    if (data->hdr.id == DID_IMU) {
+        const imu_t& imu =
+            *reinterpret_cast<const imu_t*>(data->ptr);
+
+        for (int i = 0; i < 3; ++i) {
+            gHardwareImxData->gyro[i] = imu.I.pqr[i];
+            gHardwareImxData->accelerometer[i] = imu.I.acc[i];
+        }
+    }
+    else if (data->hdr.id == DID_INS_2) {
+        const ins_2_t& ins =
+            *reinterpret_cast<const ins_2_t*>(data->ptr);
+
+        // IMX [w,x,y,z] -> Cheetah [x,y,z,w]
+        gHardwareImxData->quat[0] = ins.qn2b[1];
+        gHardwareImxData->quat[1] = ins.qn2b[2];
+        gHardwareImxData->quat[2] = ins.qn2b[3];
+        gHardwareImxData->quat[3] = ins.qn2b[0];
+    }
+
+    if (data->hdr.id == DID_IMU) {
+        ++gHardwareImuCount;
+    }
+    else if (data->hdr.id == DID_INS_2) {
+        ++gHardwareInsCount;
+    }
+
+    if (gHardwareImxLog &&
+        (data->hdr.id == DID_IMU ||
+         data->hdr.id == DID_INS_2)) {
+
+        double t = std::chrono::duration<double>(
+            std::chrono::steady_clock::now()
+            - gHardwareImxStart
+        ).count();
+
+        auto& v = *gHardwareImxData;
+
+        fprintf(gHardwareImxLog,
+            "%.9f,%s,%.9f,%.9f,%.9f,"
+            "%.9f,%.9f,%.9f,"
+            "%.9f,%.9f,%.9f,%.9f\n",
+            t,
+            data->hdr.id == DID_IMU ? "IMU" : "INS",
+            v.gyro[0], v.gyro[1], v.gyro[2],
+            v.accelerometer[0],
+            v.accelerometer[1],
+            v.accelerometer[2],
+            v.quat[0], v.quat[1],
+            v.quat[2], v.quat[3]
+        );
+    }
+
+    return 0;
+}
+
+}
+
 void MiniCheetahHardwareBridge::runImx() {
-  while (true) {
-    _imxImu.run();
+    while (_imxRunning && _imxDevice) {
+        _imxDevice->step();
+    }
+}
 
-    _vectorNavData.accelerometer = _imxImu.acc;
-    _vectorNavData.gyro = _imxImu.gyro;
+MiniCheetahHardwareBridge::~MiniCheetahHardwareBridge() {
+    _imxRunning = false;
 
-    // ImxImu stores qn2b in IMX/native order:
-    // [w, x, y, z]
-    //
-    // VectorNavData expects:
-    // [x, y, z, w]
-    _vectorNavData.quat[0] = _imxImu.quat[1];
-    _vectorNavData.quat[1] = _imxImu.quat[2];
-    _vectorNavData.quat[2] = _imxImu.quat[3];
-    _vectorNavData.quat[3] = _imxImu.quat[0];
-  }
+    if (_imxThread.joinable()) {
+        _imxThread.join();
+    }
+
+    _imxDevice.reset();
+    gHardwareImxData = nullptr;
 }
 
 /*!
@@ -415,20 +504,63 @@ void MiniCheetahHardwareBridge::runImx() {
   _microstrainInit = _microstrainImu.tryInit(0, 921600);
 }*/
 
+
 void MiniCheetahHardwareBridge::initHardware() {
-  // VectorNavData stores quaternion as [x, y, z, w].
-  // Identity quaternion is therefore [0, 0, 0, 1].
-  _vectorNavData.quat << 0, 0, 0, 1;
+    _vectorNavData.quat << 0, 0, 0, 1;
+    _vectorNavData.gyro.setZero();
+    _vectorNavData.accelerometer.setZero();
 
-  init_spi();
+    init_spi();
 
-  printf("[MiniCheetahHardware] Init IMX\n");
+    printf("[MiniCheetahHardware] Init direct IMX SDK\n");
 
-  _imxInit = _imxImu.tryInit("/dev/ttyACM0");
+    try {
+        port_handle_t port =
+            SerialPortFactory::getInstance().bindPort(
+                "/dev/ttyACM0"
+            );
 
-  if (!_imxInit) {
-    printf("[MiniCheetahHardware] IMX failed to initialize\n");
-  }
+        _imxDevice = std::make_shared<ISDevice>(
+            IS_HARDWARE_IMX_5_0,
+            port
+        );
+
+        _imxInit =
+            _imxDevice->connect() &&
+            _imxDevice->validate(3000);
+
+        if (_imxInit) {
+            gHardwareImxData = &_vectorNavData;
+
+            _imxDevice->StopBroadcasts(true);
+
+            _imxDevice->registerIsbDataHandler(
+                hardwareImxDataHandler
+            );
+
+            _imxDevice->BroadcastBinaryData(DID_IMU, 1);
+            _imxDevice->BroadcastBinaryData(DID_INS_2, 1);
+
+            _imxRunning = true;
+
+            printf("[MiniCheetahHardware] Direct IMX connected\n");
+        }
+        else {
+            _imxDevice.reset();
+            printf("[MiniCheetahHardware] IMX connection failed\n");
+        }
+    }
+    catch (const std::exception& e) {
+        _imxInit = false;
+        _imxRunning = false;
+        _imxDevice.reset();
+        gHardwareImxData = nullptr;
+
+        printf(
+            "[MiniCheetahHardware] IMX initialization failed: %s\n",
+            e.what()
+        );
+    }
 }
 
 void Cheetah3HardwareBridge::initHardware() {
@@ -629,3 +761,107 @@ void Cheetah3HardwareBridge::run() {
 }
 
 #endif
+
+
+// Isolated physical IMX test.
+// Uses the actual hardware bridge SDK callback.
+// Does not initialize SPI, EtherCAT or motors.
+int testHardwareImx(double duration, const char* filename) {
+    VectorNavData measurements;
+    measurements.gyro.setZero();
+    measurements.accelerometer.setZero();
+    measurements.quat << 0, 0, 0, 1;
+
+    gHardwareImuCount = 0;
+    gHardwareInsCount = 0;
+
+    auto port = SerialPortFactory::getInstance()
+        .bindPort("/dev/ttyACM0");
+
+    auto device = std::make_shared<ISDevice>(
+        IS_HARDWARE_IMX_5_0, port
+    );
+
+    if (!device->connect() || !device->validate(3000)) {
+        printf("[TEST] IMX connection failed\n");
+        return 1;
+    }
+
+    printf("[TEST] Connected: %s\n",
+           device->getDescription().c_str());
+
+    gHardwareImxLog = fopen(filename, "w");
+
+    if (!gHardwareImxLog) {
+        printf("[TEST] Cannot open CSV\n");
+        return 1;
+    }
+
+    fprintf(gHardwareImxLog,
+        "time_s,type,gx,gy,gz,ax,ay,az,qx,qy,qz,qw\n");
+
+    gHardwareImxData = &measurements;
+
+    device->StopBroadcasts(true);
+    device->registerIsbDataHandler(hardwareImxDataHandler);
+
+    gHardwareImxStart = std::chrono::steady_clock::now();
+
+    device->BroadcastBinaryData(DID_IMU, 1);
+    device->BroadcastBinaryData(DID_INS_2, 1);
+
+    printf("[TEST] Recording %.1f seconds\n", duration);
+
+    double nextPrint = 0;
+
+    while (true) {
+        device->step();
+
+        double elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now()
+            - gHardwareImxStart
+        ).count();
+
+        if (elapsed >= duration) {
+            break;
+        }
+
+        if (elapsed >= nextPrint) {
+            printf(
+                "[%.1fs] IMU=%lu INS=%lu "
+                "gyro=[%.3f %.3f %.3f] "
+                "acc=[%.3f %.3f %.3f] "
+                "quat=[%.3f %.3f %.3f %.3f]\n",
+                elapsed,
+                gHardwareImuCount,
+                gHardwareInsCount,
+                measurements.gyro[0],
+                measurements.gyro[1],
+                measurements.gyro[2],
+                measurements.accelerometer[0],
+                measurements.accelerometer[1],
+                measurements.accelerometer[2],
+                measurements.quat[0],
+                measurements.quat[1],
+                measurements.quat[2],
+                measurements.quat[3]
+            );
+
+            fflush(stdout);
+            nextPrint += 1.0;
+        }
+    }
+
+    device->StopBroadcasts(true);
+    device.reset();
+
+    fclose(gHardwareImxLog);
+    gHardwareImxLog = nullptr;
+    gHardwareImxData = nullptr;
+
+    printf("[TEST] IMU packets: %lu\n", gHardwareImuCount);
+    printf("[TEST] INS packets: %lu\n", gHardwareInsCount);
+    printf("[TEST] CSV saved: %s\n", filename);
+
+    return (gHardwareImuCount && gHardwareInsCount) ? 0 : 2;
+}

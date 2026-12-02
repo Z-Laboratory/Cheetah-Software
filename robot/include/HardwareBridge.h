@@ -17,7 +17,9 @@
 #include <string>
 #include <lcm-cpp.hpp>
 //#include <lord_imu/LordImu.h>
-#include <imx_imu/ImxImu.h>
+#include <memory>
+#include <atomic>
+class ISDevice;
 
 #include "RobotRunner.h"
 #include "Utilities/PeriodicTask.h"
@@ -96,6 +98,7 @@ class MiniCheetahHardwareBridge : public HardwareBridge {
   void run();
   //void runMicrostrain();
   //void logMicrostrain();
+  ~MiniCheetahHardwareBridge();
   void runImx();
   void abort(const std::string& reason);
   void abort(const char* reason);
@@ -110,7 +113,8 @@ class MiniCheetahHardwareBridge : public HardwareBridge {
   //bool _microstrainInit = false;
 
   std::thread _imxThread;
-  ImxImu _imxImu;
+  std::shared_ptr<ISDevice> _imxDevice;
+  std::atomic<bool> _imxRunning{false};
   bool _imxInit = false;
 
   bool _load_parameters_from_file;

@@ -1,0 +1,74 @@
+
+===== RECORDING SUMMARY =====
+Duration: 119.982 s
+IMU samples: 8571
+INS samples: 17142
+Mean IMU interval: 14.000 ms
+Maximum IMU interval: 26.084 ms
+
+===== ORIENTATION DISCREPANCY =====
+Initial: 0.0000 deg
+Final:   6.5593 deg
+Mean:    3.9255 deg
+Maximum: 7.0353 deg
+RMSE:    4.4482 deg
+
+===== INTERVAL 0-20s =====
+Initial discrepancy: 0.0000 deg
+Final discrepancy:   1.5076 deg
+Discrepancy change:  +1.5076 deg
+Mean discrepancy:   0.7420 deg
+Gyro orientation change: 3.0091 deg
+INS orientation change:  2.4850 deg
+Mean gyro (rad/s): [-0.00095963 -0.00090033  0.00226866]
+
+===== INTERVAL 20-40s =====
+Initial discrepancy: 1.5092 deg
+Final discrepancy:   2.6995 deg
+Discrepancy change:  +1.1902 deg
+Mean discrepancy:   1.9990 deg
+Gyro orientation change: 3.7385 deg
+INS orientation change:  3.6205 deg
+Mean gyro (rad/s): [-0.00134368  0.01265408 -0.02216589]
+
+===== INTERVAL 40-60s =====
+Initial discrepancy: 2.7005 deg
+Final discrepancy:   4.3046 deg
+Discrepancy change:  +1.6042 deg
+Mean discrepancy:   3.4771 deg
+Gyro orientation change: 5.2352 deg
+INS orientation change:  6.2131 deg
+Mean gyro (rad/s): [-0.00112017 -0.00075679  0.00436541]
+
+===== INTERVAL 60-80s =====
+Initial discrepancy: 4.3064 deg
+Final discrepancy:   5.4925 deg
+Discrepancy change:  +1.1861 deg
+Mean discrepancy:   5.0131 deg
+Gyro orientation change: 43.0406 deg
+INS orientation change:  41.5845 deg
+Mean gyro (rad/s): [ 0.02668315 -0.03729718  0.0019063 ]
+
+===== INTERVAL 80-100s =====
+Initial discrepancy: 5.6211 deg
+Final discrepancy:   6.4068 deg
+Discrepancy change:  +0.7857 deg
+Mean discrepancy:   5.8585 deg
+Gyro orientation change: 40.0569 deg
+INS orientation change:  40.4359 deg
+Mean gyro (rad/s): [0.0075443  0.03456985 0.00084214]
+
+===== INTERVAL 100-120s =====
+Initial discrepancy: 6.4080 deg
+Final discrepancy:   6.5593 deg
+Discrepancy change:  +0.1513 deg
+Mean discrepancy:   6.4660 deg
+Gyro orientation change: 3.3766 deg
+INS orientation change:  3.1911 deg
+Mean gyro (rad/s): [-0.00124517 -0.00128689  0.0028884 ]
+
+===== SAVED PLOTS =====
+orientation_comparison.png
+orientation_error.png
+gyroscope.png
+stationary_comparison.png

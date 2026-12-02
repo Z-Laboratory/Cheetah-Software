@@ -1,0 +1,47 @@
+
+===== RECORDING SUMMARY =====
+Duration: 89.975 s
+IMU samples: 6429
+INS samples: 12857
+Mean IMU interval: 14.000 ms
+Maximum IMU interval: 27.226 ms
+
+===== ORIENTATION DISCREPANCY =====
+Initial: 0.0000 deg
+Final:   6.9071 deg
+Mean:    4.0065 deg
+Maximum: 8.9533 deg
+RMSE:    4.3967 deg
+
+===== INTERVAL 0-20s =====
+Initial discrepancy: 0.0000 deg
+Final discrepancy:   2.4700 deg
+Discrepancy change:  +2.4700 deg
+Mean discrepancy:   1.5715 deg
+Gyro orientation change: 1.9640 deg
+INS orientation change:  2.9695 deg
+Mean gyro (rad/s): [-0.00094017 -0.00106173 -0.00096228]
+
+===== INTERVAL 20-55s =====
+Initial discrepancy: 2.4713 deg
+Final discrepancy:   5.1634 deg
+Discrepancy change:  +2.6921 deg
+Mean discrepancy:   3.5209 deg
+Gyro orientation change: 4.4664 deg
+INS orientation change:  0.9426 deg
+Mean gyro (rad/s): [ 0.02637144 -0.00048145 -0.02950914]
+
+===== INTERVAL 55-90s =====
+Initial discrepancy: 5.1645 deg
+Final discrepancy:   6.9071 deg
+Discrepancy change:  +1.7426 deg
+Mean discrepancy:   5.8847 deg
+Gyro orientation change: 5.7660 deg
+INS orientation change:  5.6697 deg
+Mean gyro (rad/s): [-0.0009596  -0.00106413 -0.00249431]
+
+===== SAVED PLOTS =====
+orientation_comparison.png
+orientation_error.png
+gyroscope.png
+stationary_comparison.png
