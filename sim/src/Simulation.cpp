@@ -1,11 +1,109 @@
 #include "Simulation.h"
 #include "Dynamics/Quadruped.h"
-#include "ParamHandler.hpp"
+
+#include "PortFactory.h"
+#include "ISDevice.h"
 
 #include <Configuration.h>
 #include <include/GameController.h>
 #include <unistd.h>
 #include <fstream>
+#include <exception>
+#include <chrono>
+#include <cstdio>
+
+namespace {
+
+VectorNavData* gImxData = nullptr;
+
+int imxDataHandler(
+    void* ctx,
+    p_data_t* data,
+    port_handle_t port
+) {
+    static FILE* log = fopen("imx_direct.csv", "w");
+    static const auto start = std::chrono::steady_clock::now();
+
+    if (log && ftell(log) == 0) {
+        fprintf(log, "time_ms,type,gx,gy,gz,ax,ay,az,qx,qy,qz,qw\n");
+    }
+    if (ctx) {
+        static_cast<ISDevice*>(ctx)->onIsbDataHandler(data, port);
+    }
+
+    if (!gImxData || !data || !data->ptr) {
+        return 0;
+    }
+
+    if (data->hdr.id == DID_IMU) {
+        const imu_t& imu =
+            *reinterpret_cast<const imu_t*>(data->ptr);
+
+        for (int i = 0; i < 3; i++) {
+            gImxData->gyro[i] = imu.I.pqr[i];
+            gImxData->accelerometer[i] = imu.I.acc[i];
+        }
+    }
+    else if (data->hdr.id == DID_INS_2) {
+        const ins_2_t& ins =
+            *reinterpret_cast<const ins_2_t*>(data->ptr);
+
+        // IMX [w,x,y,z] -> Cheetah [x,y,z,w]
+        gImxData->quat[0] = ins.qn2b[1];
+        gImxData->quat[1] = ins.qn2b[2];
+        gImxData->quat[2] = ins.qn2b[3];
+        gImxData->quat[3] = ins.qn2b[0];
+    }
+
+    if (log && gImxData && data &&
+    (data->hdr.id == DID_IMU || data->hdr.id == DID_INS_2)) {
+
+      double time_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - start
+          ).count();
+
+      fprintf(log,
+          "%.3f,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+          time_ms,
+          data->hdr.id == DID_IMU ? "IMU" : "INS",
+          (*gImxData).gyro[0],
+          (*gImxData).gyro[1],
+          (*gImxData).gyro[2],
+          (*gImxData).accelerometer[0],
+          (*gImxData).accelerometer[1],
+          (*gImxData).accelerometer[2],
+          (*gImxData).quat[0],
+          (*gImxData).quat[1],
+          (*gImxData).quat[2],
+          (*gImxData).quat[3]
+      );
+    }
+
+
+    if (gImxData && data &&
+        (data->hdr.id == DID_IMU || data->hdr.id == DID_INS_2)) {
+        gImxData->imxPacketNs =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()
+            ).count();
+        gImxData->imxPacketSeq++;
+    }
+
+    return 0;
+}
+
+}
+
+Simulation::~Simulation() {
+    _imxDevice.reset();
+    gImxData = nullptr;
+
+    delete _simulator;
+    delete _robotDataSimulator;
+    delete _imuSimulator;
+    delete _lcm;
+}
 
 // if DISABLE_HIGH_LEVEL_CONTROL is defined, the simulator will run freely,
 // without trying to connect to a robot
@@ -211,12 +309,43 @@ Simulation::Simulation(RobotType robot, Graphics3D* window,
 
   printf("[Simulation] Initializing physical IMX...\n");
 
-  _imxInit = _imxImu.tryInit("/dev/ttyACM0");
+  try {
+      port_handle_t port =
+          SerialPortFactory::getInstance().bindPort("/dev/ttyACM0");
 
-  if (_imxInit) {
-    printf("[Simulation] Physical IMX connected\n");
-  } else {
-    printf("[Simulation] Physical IMX failed to connect\n");
+      _imxDevice = std::make_shared<ISDevice>(
+          IS_HARDWARE_IMX_5_0,
+          port
+      );
+
+      _imxInit =
+          _imxDevice->connect() &&
+          _imxDevice->validate(3000);
+
+      if (_imxInit) {
+          gImxData = &_sharedMemory().simToRobot.vectorNav;
+
+          _imxDevice->StopBroadcasts(true);
+
+          _imxDevice->registerIsbDataHandler(imxDataHandler);
+
+          _imxDevice->BroadcastBinaryData(DID_IMU, 1);
+          _imxDevice->BroadcastBinaryData(DID_INS_2, 1);
+
+          printf("[Simulation] Physical IMX connected\n");
+      } else {
+          _imxDevice.reset();
+          printf("[Simulation] Physical IMX failed to connect\n");
+      }
+  }
+  catch (const std::exception& e) {
+      _imxInit = false;
+      _imxDevice.reset();
+
+      printf(
+          "[Simulation] IMX initialization failed: %s\n",
+          e.what()
+      );
   }
 
   _simParams.unlockMutex();
@@ -440,31 +569,14 @@ void Simulation::highLevelControl() {
                                    _simulator->getDState(),
                                    &_sharedMemory().simToRobot.vectorNav);*/
 
-  if (_imxInit) {
-    _imxImu.run();
-
-    auto& vn = _sharedMemory().simToRobot.vectorNav;
-
-    vn.accelerometer = _imxImu.acc;
-    vn.gyro = _imxImu.gyro;
-
-    // ImxImu [w,x,y,z] -> VectorNavData [x,y,z,w]
-    vn.quat[0] = _imxImu.quat[1];
-    vn.quat[1] = _imxImu.quat[2];
-    vn.quat[2] = _imxImu.quat[3];
-    vn.quat[3] = _imxImu.quat[0];
-
-    //vn.imuTimestampNs = _imxImu.imuTimestampNs;
-    //vn.insTimestampNs = _imxImu.insTimestampNs;
-
-    //vn.imuSequence = _imxImu.imuSequence;
-    //vn.insSequence = _imxImu.insSequence;
-
+  if (_imxInit && _imxDevice) {
+      _imxDevice->step();
   } else {
-    // Fall back to simulated IMU if the physical IMX isn't connected.
-    _imuSimulator->updateVectornav(_simulator->getState(),
-                                  _simulator->getDState(),
-                                  &_sharedMemory().simToRobot.vectorNav);
+      _imuSimulator->updateVectornav(
+          _simulator->getState(),
+          _simulator->getDState(),
+          &_sharedMemory().simToRobot.vectorNav
+      );
   }
 
 
@@ -692,172 +804,7 @@ void Simulation::runAtSpeed(std::function<void(std::string)> errorCallback, bool
   }
 }
 
-void Simulation::loadTerrainFile(const std::string& terrainFileName,
-                                 bool addGraphics) {
-  printf("load terrain %s\n", terrainFileName.c_str());
-  ParamHandler paramHandler(terrainFileName);
 
-  if (!paramHandler.fileOpenedSuccessfully()) {
-    printf("[ERROR] could not open yaml file for terrain\n");
-    throw std::runtime_error("yaml bad");
-  }
-
-  std::vector<std::string> keys = paramHandler.getKeys();
-
-  for (auto& key : keys) {
-    auto load = [&](double& val, const std::string& name) {
-      if (!paramHandler.getValue<double>(key, name, val))
-        throw std::runtime_error("terrain read bad: " + key + " " + name);
-    };
-
-    auto loadVec = [&](double& val, const std::string& name, size_t idx) {
-      std::vector<double> v;
-      if (!paramHandler.getVector<double>(key, name, v))
-        throw std::runtime_error("terrain read bad: " + key + " " + name);
-      val = v.at(idx);
-    };
-
-    auto loadArray = [&](double* val, const std::string& name, size_t idx) {
-      std::vector<double> v;
-      if (!paramHandler.getVector<double>(key, name, v))
-        throw std::runtime_error("terrain read bad: " + key + " " + name);
-      assert(v.size() == idx);
-      for (size_t i = 0; i < idx; i++) val[i] = v[i];
-    };
-
-    printf("terrain element %s\n", key.c_str());
-    std::string typeName;
-    paramHandler.getString(key, "type", typeName);
-    if (typeName == "infinite-plane") {
-      double mu, resti, height, gfxX, gfxY, checkerX, checkerY;
-      load(mu, "mu");
-      load(resti, "restitution");
-      load(height, "height");
-      loadVec(gfxX, "graphicsSize", 0);
-      loadVec(gfxY, "graphicsSize", 1);
-      loadVec(checkerX, "checkers", 0);
-      loadVec(checkerY, "checkers", 1);
-      addCollisionPlane(mu, resti, height, gfxX, gfxY, checkerX, checkerY,
-                        addGraphics);
-    } else if (typeName == "box") {
-      double mu, resti, depth, width, height, transparent;
-      double pos[3];
-      double ori[3];
-      load(mu, "mu");
-      load(resti, "restitution");
-      load(depth, "depth");
-      load(width, "width");
-      load(height, "height");
-      loadArray(pos, "position", 3);
-      loadArray(ori, "orientation", 3);
-      load(transparent, "transparent");
-
-      Mat3<double> R_box = ori::rpyToRotMat(Vec3<double>(ori));
-      R_box.transposeInPlace();  // collisionBox uses "rotation" matrix instead
-                                 // of "transformation"
-      addCollisionBox(mu, resti, depth, width, height, Vec3<double>(pos), R_box,
-                      addGraphics, transparent != 0.);
-    } else if (typeName == "stairs") {
-      double mu, resti, rise, run, stepsDouble, width, transparent;
-      double pos[3];
-      double ori[3];
-      load(mu, "mu");
-      load(resti, "restitution");
-      load(rise, "rise");
-      load(width, "width");
-      load(run, "run");
-      load(stepsDouble, "steps");
-      loadArray(pos, "position", 3);
-      loadArray(ori, "orientation", 3);
-      load(transparent, "transparent");
-
-      Mat3<double> R = ori::rpyToRotMat(Vec3<double>(ori));
-      Vec3<double> pOff(pos);
-      R.transposeInPlace();  // "graphics" rotation matrix
-
-      size_t steps = (size_t)stepsDouble;
-
-      double heightOffset = rise / 2;
-      double runOffset = run / 2;
-      for (size_t step = 0; step < steps; step++) {
-        Vec3<double> p(runOffset, 0, heightOffset);
-        p = R * p + pOff;
-
-        addCollisionBox(mu, resti, run, width, heightOffset * 2, p, R,
-                        addGraphics, transparent != 0.);
-
-        heightOffset += rise / 2;
-        runOffset += run;
-      }
-    } else if (typeName == "mesh") {
-      double mu, resti, transparent, grid;
-      Vec3<double> left_corner;
-      std::vector<std::vector<double> > height_map_2d;
-      load(mu, "mu");
-      load(resti, "restitution");
-      load(transparent, "transparent");
-      load(grid, "grid");
-      loadVec(left_corner[0], "left_corner_loc", 0);
-      loadVec(left_corner[1], "left_corner_loc", 1);
-      loadVec(left_corner[2], "left_corner_loc", 2);
-
-      int x_len(0);
-      int y_len(0);
-      bool file_input(false);
-      paramHandler.getBoolean(key, "heightmap_file", file_input);
-      if (file_input) {
-        // Read from text file
-        std::string file_name;
-        paramHandler.getString(key, "heightmap_file_name", file_name);
-        std::ifstream f_height;
-        f_height.open(THIS_COM "/config/" + file_name);
-        if (!f_height.good()) {
-          std::cout << "file reading error: "
-                    << THIS_COM "../config/" + file_name << std::endl;
-        }
-        int i(0);
-        int j(0);
-        double tmp;
-
-        std::string line;
-        std::vector<double> height_map_vec;
-        while (getline(f_height, line)) {
-          std::istringstream iss(line);
-          j = 0;
-          while (iss >> tmp) {
-            height_map_vec.push_back(tmp);
-            ++j;
-          }
-          y_len = j;
-          height_map_2d.push_back(height_map_vec);
-          height_map_vec.clear();
-          // printf("y len: %d\n", y_len);
-          ++i;
-        }
-        x_len = i;
-
-      } else {
-        paramHandler.get2DArray(key, "height_map", height_map_2d);
-        x_len = height_map_2d.size();
-        y_len = height_map_2d[0].size();
-        // printf("x, y len: %d, %d\n", x_len, y_len);
-      }
-
-      DMat<double> height_map(x_len, y_len);
-      for (int i(0); i < x_len; ++i) {
-        for (int j(0); j < y_len; ++j) {
-          height_map(i, j) = height_map_2d[i][j];
-          // printf("height (%d, %d) : %f\n", i, j, height_map(i,j) );
-        }
-      }
-      addCollisionMesh(mu, resti, grid, left_corner, height_map, addGraphics,
-                       transparent != 0.);
-
-    } else {
-      throw std::runtime_error("unknown terrain " + typeName);
-    }
-  }
-}
 
 void Simulation::updateGraphics() {
   _robotControllerState.bodyOrientation =

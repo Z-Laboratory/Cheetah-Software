@@ -92,6 +92,7 @@ SimControlPanel::SimControlPanel(QWidget* parent)
   try {
     _userParameters.defineAndInitializeFromYamlFile(getConfigDirectoryPath() + getDefaultUserParameterFileName());
   } catch (std::runtime_error& ex) {
+    printf("[SimControlPanel] Settings error: %s\n", ex.what());
     _loadedUserSettings = false;
   }
 

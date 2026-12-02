@@ -19,7 +19,7 @@
 #include "SimUtilities/ti_boardcontrol.h"
 #include "Utilities/SharedMemory.h"
 #include "Utilities/Timer.h"
-#include "ImxImu.h"
+#include <memory>
 
 #include <mutex>
 #include <queue>
@@ -30,6 +30,8 @@
 #include "simulator_lcmt.hpp"
 
 #define SIM_LCM_NAME "simulator_state"
+
+class ISDevice;
 
 /*!
  * Top-level control of a simulation.
@@ -87,12 +89,7 @@ class Simulation {
     _timeOfNextHighLevelControl = 0.;
   }
 
-  ~Simulation() {
-    delete _simulator;
-    delete _robotDataSimulator;
-    delete _imuSimulator;
-    delete _lcm;
-  }
+  ~Simulation();
 
   const FBModelState<double>& getRobotState() { return _simulator->getState(); }
 
@@ -125,7 +122,7 @@ class Simulation {
   std::mutex _robotMutex;
   SharedMemoryObject<SimulatorSyncronizedMessage> _sharedMemory;
   ImuSimulator<double>* _imuSimulator = nullptr;
-  ImxImu _imxImu;
+  std::shared_ptr<ISDevice> _imxDevice;
   bool _imxInit = false;
   SimulatorControlParameters& _simParams;
   ControlParameters& _userParams;

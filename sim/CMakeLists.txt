@@ -50,10 +50,22 @@ find_package(OpenGL REQUIRED)
 include_directories(${OPENGL_INCLUDE_DIR})
 
 add_executable(sim ${sources} ${tst_hdr_moc})
+target_sources(sim PRIVATE src/SimulationTerrain.cpp)
 set_property(TARGET sim PROPERTY CXX_STANDARD 17)
 set_property(TARGET sim PROPERTY CXX_STANDARD_REQUIRED ON)
-target_link_libraries(sim biomimetics pthread lcm inih dynacore_param_handler imx_imu
+target_link_libraries(sim biomimetics pthread lcm inih dynacore_param_handler
     Qt5::Widgets Qt5::Core Qt5::Gui Qt5::Gamepad ${QT_LIBRARIES} ${OPENGL_LIBRARIES})
+
+set(IS_SDK_DIR "${CMAKE_SOURCE_DIR}/third-party/inertial-sense-sdk")
+include(${IS_SDK_DIR}/include_is_sdk_find_library.cmake)
+
+target_include_directories(sim PRIVATE
+    ${IS_SDK_DIR}/src
+    ${IS_SDK_DIR}/src/libusb/libusb
+)
+
+target_link_libraries(sim InertialSenseSDK)
+set_property(TARGET sim PROPERTY CXX_STANDARD 20)
 
 if (CMAKE_SYSTEM_NAME MATCHES Linux)
   target_link_libraries(sim rt ${GLUT_glut_LIBRARIES})

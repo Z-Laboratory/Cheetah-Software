@@ -1,3 +1,6 @@
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 /*!
  * @file RobotRunner.cpp
  * @brief Common framework for running robot controllers.
@@ -82,6 +85,53 @@ void RobotRunner::init() {
  * to run each of their respective steps.
  */
 void RobotRunner::run() {
+
+  // Benchmark: first estimator use of each new physical IMX packet.
+  {
+    static std::uint64_t lastSeq = 0;
+    static unsigned long count = 0;
+    static double totalMs = 0;
+    static FILE* latencyLog = std::fopen("imx_latency.csv", "w");
+    static bool headerWritten = false;
+
+    if (latencyLog && !headerWritten) {
+      std::fprintf(latencyLog, "sequence,latency_ms\\n");
+      headerWritten = true;
+    }
+
+    if (vectorNavData &&
+        vectorNavData->imxPacketNs != 0 &&
+        vectorNavData->imxPacketSeq != lastSeq) {
+
+      auto nowNs =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()
+          ).count();
+
+      double ms =
+          (nowNs - vectorNavData->imxPacketNs) / 1e6;
+
+      lastSeq = vectorNavData->imxPacketSeq;
+
+      if (ms >= 0 && ms < 1000) {
+        if (latencyLog) {
+          std::fprintf(latencyLog, "%llu,%.6f\\n",
+              (unsigned long long)lastSeq, ms);
+        }
+
+        totalMs += ms;
+        count++;
+
+        if (count % 500 == 0) {
+          std::printf(
+              "[IMX LATENCY] samples=%lu avg=%.3f ms\\n",
+              count, totalMs / count);
+          if (latencyLog) std::fflush(latencyLog);
+        }
+      }
+    }
+  }
+
   // Run the state estimator step
   //_stateEstimator->run(cheetahMainVisualization);
   _stateEstimator->run();
